@@ -137,7 +137,7 @@ jobs:
           if (-not (Test-Path $indexFile)) { throw 'Frontend build did not create the backend static index.' }
           $builtJs = @(Get-ChildItem -LiteralPath $staticDir -Recurse -File -Filter '*.js')
           if ($builtJs.Count -eq 0) { throw 'Frontend build did not create JavaScript bundles.' }
-          $featureBundle = $builtJs | Select-String -SimpleMatch 'Original-to-Recap' -List
+          $featureBundle = Select-String -Path $builtJs.FullName -SimpleMatch 'Original-to-Recap' -List
           if (-not $featureBundle) { throw 'Original-to-Recap navigation was not found in the compiled frontend bundle.' }
 
           Invoke-QuietBuild 'pyinstaller' {
@@ -170,7 +170,7 @@ jobs:
           if (-not $packagedIndex) { throw 'Packaged application is missing app/static/index.html.' }
           $packagedStatic = $packagedIndex.Directory.FullName
           $packagedJs = @(Get-ChildItem -LiteralPath $packagedStatic -Recurse -File -Filter '*.js')
-          if ($packagedJs.Count -eq 0 -or -not ($packagedJs | Select-String -SimpleMatch 'Original-to-Recap' -List)) {
+          if ($packagedJs.Count -eq 0 -or -not (Select-String -Path $packagedJs.FullName -SimpleMatch 'Original-to-Recap' -List)) {
             throw 'Packaged application does not contain the Original-to-Recap frontend bundle.'
           }
 
