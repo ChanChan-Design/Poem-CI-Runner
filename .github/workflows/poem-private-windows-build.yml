@@ -2,6 +2,11 @@ name: POEM Private Windows Installer Build
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/poem-private-windows-build.yml'
 
 permissions:
   contents: read
@@ -59,7 +64,7 @@ jobs:
             $log = Join-Path $logDir ($Name + '.log')
             & $Command *> $log
             if ($LASTEXITCODE -ne 0) {
-              throw "Build step failed: $Name. Detailed logs were intentionally withheld from this public workflow."
+              throw "Build step failed: $Name. Detailed logs are withheld from this public workflow."
             }
           }
 
@@ -131,10 +136,8 @@ jobs:
             Invoke-QuietBuild 'frontend-build' { npm run build }
           } finally { Pop-Location }
 
-          # Fail before packaging if the newly built UI does not contain the feature.
           $staticDir = Join-Path $root 'src/backend/app/static'
-          $indexFile = Join-Path $staticDir 'index.html'
-          if (-not (Test-Path $indexFile)) { throw 'Frontend build did not create the backend static index.' }
+          if (-not (Test-Path (Join-Path $staticDir 'index.html'))) { throw 'Frontend build did not create the backend static index.' }
           $builtJs = @(Get-ChildItem -LiteralPath $staticDir -Recurse -File -Filter '*.js')
           if ($builtJs.Count -eq 0) { throw 'Frontend build did not create JavaScript bundles.' }
           $featureBundle = Select-String -Path $builtJs.FullName -SimpleMatch 'Original-to-Recap' -List
@@ -146,26 +149,8 @@ jobs:
           $dist = Join-Path $root 'dist/POEM'
           if (-not (Test-Path (Join-Path $dist 'POEM.exe'))) { throw 'Application executable was not generated.' }
 
-          # Verify PyInstaller actually bundled the same feature-bearing static UI.
           $packagedIndex = Get-ChildItem -LiteralPath $dist -Recurse -File -Filter 'index.html' |
-            Where-Object { $_.FullName -match '[\\/]app[\\/]static[\\/]index\.html
-
-          Invoke-QuietBuild 'innosetup-install' { choco install innosetup --no-progress -y }
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
-          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler is unavailable.' }
-          Invoke-QuietBuild 'installer-compile' { & $iscc (Join-Path $root 'build/installer/POEM-Setup.iss') }
-
-          $installer = Join-Path $root 'release/installer-vq1/Poem V.Q.1 Setup.exe'
-          if (-not (Test-Path $installer)) { throw 'The final installer was not generated.' }
-
-          Invoke-QuietBuild 'private-release-upload' {
-            $sourceCommit = (git -C $env:SOURCE_DIR rev-parse HEAD).Trim()
-            if (-not $sourceCommit) { throw 'Could not identify the private source commit.' }
-            gh release create $env:RELEASE_TAG $installer --repo $env:PRIVATE_REPO --target $sourceCommit --draft --prerelease --title 'POEM Original-to-Recap Short validation build' --notes 'Private validation build from feature/original-to-recap-short-vq1. Source is not attached.'
-          }
-
-          Write-Host 'Build succeeded. Installer uploaded to a draft prerelease in the private POEM repository.'
- } |
+            Where-Object { $_.FullName -match '[\\/]app[\\/]static[\\/]index\.html$' } |
             Select-Object -First 1
           if (-not $packagedIndex) { throw 'Packaged application is missing app/static/index.html.' }
           $packagedStatic = $packagedIndex.Directory.FullName
