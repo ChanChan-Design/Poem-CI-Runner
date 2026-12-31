@@ -1,0 +1,157 @@
+name: POEM Private Windows Installer Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: poem-private-windows-build
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: Build privately and publish to private POEM release
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - name: Checkout runner workflow repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout private POEM feature source
+        uses: actions/checkout@v4
+        with:
+          repository: ChanChan-Design/Poem
+          ref: feature/original-to-recap-short-vq1
+          path: poem-src
+          token: ${{ secrets.POEM_PRIVATE_TOKEN }}
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build installer and upload to private release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.POEM_PRIVATE_TOKEN }}
+          PRIVATE_REPO: ChanChan-Design/Poem
+          SOURCE_DIR: ${{ github.workspace }}\poem-src
+          RELEASE_TAG: original-to-recap-short-build-${{ github.run_number }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-PSDebug -Off
+          $logDir = Join-Path $env:RUNNER_TEMP 'poem-build-logs'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          function Invoke-QuietBuild {
+            param([string]$Name, [scriptblock]$Command)
+            $log = Join-Path $logDir ($Name + '.log')
+            & $Command *> $log
+            if ($LASTEXITCODE -ne 0) {
+              throw "Build step failed: $Name. Detailed logs were intentionally withheld from this public workflow."
+            }
+          }
+
+          if (-not $env:GH_TOKEN) { throw 'Required private repository token is missing.' }
+          Set-Location $env:SOURCE_DIR
+
+          Invoke-QuietBuild 'python-venv' { py -3.12 -m venv src/backend/.venv }
+          $python = Join-Path $env:SOURCE_DIR 'src/backend/.venv/Scripts/python.exe'
+          Invoke-QuietBuild 'python-pip' { & $python -m pip install --upgrade pip }
+          Invoke-QuietBuild 'python-dependencies' { & $python -m pip install -r build/spec/python312-build-environment-freeze.txt }
+
+          $assetDir = Join-Path $env:RUNNER_TEMP 'poem-runtime-assets'
+          New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
+          Invoke-QuietBuild 'runtime-assets' {
+            gh release download v1.1.0-runtime-assets --repo $env:PRIVATE_REPO --dir $assetDir
+          }
+
+          $requiredAssets = @(
+            'MicrosoftEdgeWebView2RuntimeInstallerX64.exe',
+            'poem-ffmpeg-win64.zip',
+            'poem-sagapyaw-models.zip',
+            'poem-whisper-small.zip',
+            'SHA256SUMS.txt'
+          )
+          foreach ($name in $requiredAssets) {
+            if (-not (Test-Path (Join-Path $assetDir $name))) { throw 'A required runtime asset is missing.' }
+          }
+
+          $expected = @{}
+          Get-Content (Join-Path $assetDir 'SHA256SUMS.txt') | ForEach-Object {
+            if ($_ -match '^([A-Fa-f0-9]{64})\s+\*?(.+)$') {
+              $expected[$Matches[2].Trim()] = $Matches[1].ToUpperInvariant()
+            }
+          }
+          foreach ($name in @('MicrosoftEdgeWebView2RuntimeInstallerX64.exe','poem-ffmpeg-win64.zip','poem-sagapyaw-models.zip','poem-whisper-small.zip')) {
+            if (-not $expected.ContainsKey($name)) { throw 'Runtime asset checksum entry is missing.' }
+            $actual = (Get-FileHash -LiteralPath (Join-Path $assetDir $name) -Algorithm SHA256).Hash.ToUpperInvariant()
+            if ($actual -ne $expected[$name]) { throw 'Runtime asset checksum verification failed.' }
+          }
+
+          $root = $env:SOURCE_DIR
+          $ffmpeg = Join-Path $root 'tools/ffmpeg'
+          $whisper = Join-Path $root 'src/backend/models'
+          $sagapyaw = Join-Path $root 'src/frontend/public/sagapyaw/models'
+          $webview = Join-Path $root 'tools/webview2'
+          New-Item -ItemType Directory -Force -Path $ffmpeg,$whisper,$sagapyaw,$webview | Out-Null
+          Expand-Archive -LiteralPath (Join-Path $assetDir 'poem-ffmpeg-win64.zip') -DestinationPath $ffmpeg -Force
+          Expand-Archive -LiteralPath (Join-Path $assetDir 'poem-whisper-small.zip') -DestinationPath $whisper -Force
+          Expand-Archive -LiteralPath (Join-Path $assetDir 'poem-sagapyaw-models.zip') -DestinationPath $sagapyaw -Force
+          Copy-Item (Join-Path $assetDir 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe') (Join-Path $webview 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe') -Force
+
+          $requiredFiles = @(
+            'tools/ffmpeg/bin/ffmpeg.exe',
+            'tools/ffmpeg/bin/ffprobe.exe',
+            'src/backend/models/whisper-small/model.bin',
+            'src/frontend/public/sagapyaw/models/htet-myat/encoder.onnx',
+            'src/frontend/public/sagapyaw/models/ko-banyar/encoder.onnx',
+            'src/frontend/public/sagapyaw/models/shoon/encoder.onnx',
+            'src/frontend/public/sagapyaw/models/thazin/encoder.onnx',
+            'tools/webview2/MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+          )
+          foreach ($file in $requiredFiles) {
+            if (-not (Test-Path (Join-Path $root $file))) { throw 'An extracted runtime file is missing.' }
+          }
+
+          Push-Location (Join-Path $root 'src/frontend')
+          try {
+            Invoke-QuietBuild 'frontend-install' { npm ci }
+            Invoke-QuietBuild 'frontend-build' { npm run build }
+          } finally { Pop-Location }
+
+          Invoke-QuietBuild 'pyinstaller' {
+            & $python -m PyInstaller --noconfirm --clean --workpath (Join-Path $root 'build/pyinstaller-work-original-to-recap') --distpath (Join-Path $root 'dist') (Join-Path $root 'build/spec/POEM-installer.spec')
+          }
+          $dist = Join-Path $root 'dist/POEM'
+          if (-not (Test-Path (Join-Path $dist 'POEM.exe'))) { throw 'Application executable was not generated.' }
+
+          $installerSource = Join-Path $root 'build/poem-dist-20261206-v1.1.0/POEM'
+          New-Item -ItemType Directory -Force -Path $installerSource | Out-Null
+          Copy-Item (Join-Path $dist '*') $installerSource -Recurse -Force
+          if (-not (Test-Path (Join-Path $installerSource 'POEM.exe'))) { throw 'Installer staging failed.' }
+
+          Invoke-QuietBuild 'innosetup-install' { choco install innosetup --no-progress -y }
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler is unavailable.' }
+          Invoke-QuietBuild 'installer-compile' { & $iscc (Join-Path $root 'build/installer/POEM-Setup.iss') }
+
+          $installer = Join-Path $root 'release/installer-v1.1.0/POEM-Setup-1.1.0.exe'
+          if (-not (Test-Path $installer)) { throw 'The final installer was not generated.' }
+
+          Invoke-QuietBuild 'private-release-upload' {
+            gh release create $env:RELEASE_TAG $installer --repo $env:PRIVATE_REPO --draft --prerelease --title 'POEM Original-to-Recap Short validation build' --notes 'Private validation build from feature/original-to-recap-short-vq1. Source is not attached.'
+          }
+
+          Write-Host 'Build succeeded. Installer uploaded to a draft prerelease in the private POEM repository.'
