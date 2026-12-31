@@ -137,7 +137,7 @@ jobs:
           $dist = Join-Path $root 'dist/POEM'
           if (-not (Test-Path (Join-Path $dist 'POEM.exe'))) { throw 'Application executable was not generated.' }
 
-          $installerSource = Join-Path $root 'build/poem-dist-20261206-v1.1.0/POEM'
+          $installerSource = Join-Path $root 'build/poem-dist-v-q-1/POEM'
           New-Item -ItemType Directory -Force -Path $installerSource | Out-Null
           Copy-Item (Join-Path $dist '*') $installerSource -Recurse -Force
           if (-not (Test-Path (Join-Path $installerSource 'POEM.exe'))) { throw 'Installer staging failed.' }
@@ -147,11 +147,13 @@ jobs:
           if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler is unavailable.' }
           Invoke-QuietBuild 'installer-compile' { & $iscc (Join-Path $root 'build/installer/POEM-Setup.iss') }
 
-          $installer = Join-Path $root 'release/installer-v1.1.0/POEM-Setup-1.1.0.exe'
+          $installer = Join-Path $root 'release/installer-vq1/Poem V.Q.1 Setup.exe'
           if (-not (Test-Path $installer)) { throw 'The final installer was not generated.' }
 
           Invoke-QuietBuild 'private-release-upload' {
-            gh release create $env:RELEASE_TAG $installer --repo $env:PRIVATE_REPO --draft --prerelease --title 'POEM Original-to-Recap Short validation build' --notes 'Private validation build from feature/original-to-recap-short-vq1. Source is not attached.'
+            $sourceCommit = (git -C $env:SOURCE_DIR rev-parse HEAD).Trim()
+            if (-not $sourceCommit) { throw 'Could not identify the private source commit.' }
+            gh release create $env:RELEASE_TAG $installer --repo $env:PRIVATE_REPO --target $sourceCommit --draft --prerelease --title 'POEM Original-to-Recap Short validation build' --notes 'Private validation build from feature/original-to-recap-short-vq1. Source is not attached.'
           }
 
           Write-Host 'Build succeeded. Installer uploaded to a draft prerelease in the private POEM repository.'
