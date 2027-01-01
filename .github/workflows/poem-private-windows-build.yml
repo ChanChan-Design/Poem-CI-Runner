@@ -1,5 +1,5 @@
 name: POEM Original-to-Recap Long Video Test Build
-# Rebuild trigger: SagaPyaw no-phoneme segment recovery (feature commit ac0d34f).
+# Rebuild trigger: validated SagaPyaw no-phoneme recovery (feature commit 295086f).
 
 on:
   workflow_dispatch:
