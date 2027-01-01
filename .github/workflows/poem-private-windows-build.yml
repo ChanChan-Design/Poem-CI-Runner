@@ -1,4 +1,5 @@
 name: POEM Original-to-Recap Long Video Test Build
+# Rebuild trigger: include the latest validated feature-branch UI refinements.
 
 on:
   workflow_dispatch:
